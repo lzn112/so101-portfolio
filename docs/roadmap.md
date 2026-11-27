@@ -29,19 +29,46 @@
 
 ---
 
+## 双机架构：机器人主机 + 训练服务器
+
+SO-101 硬件不接在 4090 主机上，本机作为**训练/推理服务器**。LeRobot v0.6 原生支持这个拓扑
+（`src/lerobot/remote_inference/`，用户文档 `docs/source/remote_inference.mdx`，服务端配置样例 `examples/remote_inference/server.yaml`）：
+
+| 机器 | 角色 | 跑什么 |
+|---|---|---|
+| 机器人主机（接 SO-101 + 相机） | 采集端 / 执行端 | `lerobot-teleoperate` / `lerobot-record` 录数据；`lerobot-rollout`（remote 后端）执行与评估 |
+| 本机（4090，服务器） | 训练端 / 推理端 | `lerobot-train`；`lerobot-policy-server` 加载 checkpoint，经 Zenoh 传输动作块 |
+
+**数据流**：机器人主机录数据 → HF Hub / 局域网同步到服务器 → 训练 → policy-server 加载 → 机器人主机 rollout 执行。
+
+要点与约束：
+
+- 控制回路永远在机器人主机本地，网络只传"观测 → 动作块"，推理与执行异步重叠；网络中断时本地保持位置、有界等待后安全停机，不会失控
+- 两机同一局域网（Zenoh 直连模式），无需时钟同步；一个 server 进程同时只服务一个客户端
+- **远程策略支持矩阵**（影响实验设计）：
+  - ACT ✅ 可远程，但 temporal ensembling 关闭 → P1 报告需注明评估走的是远程路径
+  - SmolVLA ✅ 可远程，支持 guided RTC → P2/P4 主线不受影响
+  - Diffusion ❌ 不支持远程（需要历史观测）→ P1 的 Diffusion 对比必须在机器人主机本地推理，取决于那台机器的算力（待确认）
+- P4 的人类纠正飞轮（rollout + leader 臂接管）天然适配此拓扑：干预在机器人主机本地处理，不受网络延迟影响
+
+---
+
 ## P0（第 1–2 周）：打通真机闭环
 
 **目标**：两周内让机械臂自主完成一次抓取，全程录像。这是后面一切的地基，也是整个爱好最爽的第一个瞬间。
 
-任务清单：
+任务清单（标注运行机器；🤖 = 机器人主机，🖥️ = 4090 服务器）：
 
-- [ ] `uv sync --locked --extra all`（注意：依赖和缓存全部放 D:/E: 盘，C 盘已接近满）
-- [ ] `lerobot-find-port` / `lerobot-find-cameras` 确认硬件识别
-- [ ] `lerobot-setup-motors` + `lerobot-calibrate` 完成主从臂标定（标定质量直接决定数据质量，值得花一整天）
-- [ ] `lerobot-teleoperate` 练熟遥操作，录 20–30 条"抓方块放盒子"演示
-- [ ] `lerobot-train --policy.type=act` 训练（4090 上 100k steps 约 3–5 小时）
-- [ ] 用 policy 推理跑 10 次真机评估，记录成功次数
+- [ ] 🤖🖥️ 两边都装 LeRobot（服务器装训练依赖；机器人主机装硬件依赖 `--extra so101` 等，注意缓存放 D:/E: 盘）
+- [ ] 🤖 `lerobot-find-port` / `lerobot-find-cameras` 确认硬件识别
+- [ ] 🤖 `lerobot-setup-motors` + `lerobot-calibrate` 完成主从臂标定（标定质量直接决定数据质量，值得花一整天）
+- [ ] 🤖 `lerobot-teleoperate` 练熟遥操作，`lerobot-record` 录 20–30 条"抓方块放盒子"演示
+- [ ] 🤖→🖥️ 数据集同步到服务器（HF Hub 或局域网拷贝）
+- [ ] 🖥️ `lerobot-train --policy.type=act` 训练（4090 上 100k steps 约 3–5 小时）
+- [ ] 🖥️ `lerobot-policy-server` 加载 checkpoint + 🤖 `lerobot-rollout`（remote 后端）跑 10 次真机评估，记录成功次数
 - [ ] 手机/相机录一条 1 分钟视频：遥操作 → 训练曲线 → 自主执行
+
+**P0 额外验收**：双机链路本身也是 P0 的一部分——局域网延迟、动作块衔接是否平滑、断网保护是否生效，都记进踩坑笔记。
 
 **验收标准**：ACT 在固定位置的抓取成功率 ≥ 6/10。达不到就排查标定和相机视角，不要带病进入 P1。
 
@@ -75,6 +102,10 @@
   - 每任务 20 次试验，物体位置按预设网格摆放（写进报告，可复现）
   - 记录：成功率、平均完成时间、典型失败模式（抓空/碰倒/放偏）
 - 泛化初测：换 1 个训练时没见过的物体颜色/位置区域，看成功率掉多少
+
+**双机约束**：Diffusion 不支持远程推理（见"双机架构"节），需在机器人主机本地跑；若那台机器算力不够，
+降级方案是只对比 ACT 的不同配置/数据量，或把 Diffusion 换成本地可跑的其他策略，报告中如实说明。
+ACT 远程评估时 temporal ensembling 关闭，与本地同步推理的结果分开记录。
 
 **产出**：
 - HF Hub 数据集 `lzn112/so101-multitask-v1`（约 150 episodes，带完整数据卡片）
@@ -213,3 +244,5 @@ README 是别人了解项目的第一入口：**30 秒内能看到视频、成�
 - 长路径：Windows 长路径未开启，HF 缓存目录别嵌套太深
 - 硬件损耗：舵机是消耗品，P1 采集期避免长时间堵转；备 1–2 个常用舵机
 - 真机 RL（P4-3）务必设关节限位和急停，人在旁边守着跑
+- 双机网络：两机需同一局域网且互相可达（Zenoh 直连）；WiFi 抖动会直接影响动作块衔接，优先有线；
+  评估前先用日志确认 turnaround 延迟和 playback 余量（README 第 7、11 节有诊断指标说明）
