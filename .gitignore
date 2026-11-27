@@ -1,0 +1,34 @@
+# Python / uv
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.uv/
+
+# Training outputs (checkpoints, logs, wandb)
+outputs/
+checkpoints/
+wandb/
+*.ckpt
+*.safetensors
+*.pt
+*.pth
+
+# Raw datasets (hosted on HF Hub, not in git)
+data/
+*.parquet
+*.arrow
+
+# Large raw videos — keep only edited clips < 50MB in media/
+*.raw.mp4
+recordings/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Secrets
+.env
+*.pem
